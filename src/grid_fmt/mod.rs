@@ -28,7 +28,7 @@ pub use summary::Summary;
 
 pub(crate) use scalar::CharFmt;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct GridFmtParams {
     pub(crate) label: bool,
     pub(crate) depth: usize,
@@ -47,6 +47,20 @@ pub struct GridFmtParams {
     /// even if this array can be formatted as one line.
     /// This is the case if any sibling boxes require multiline formatting.
     pub(crate) multiline: bool,
+}
+
+impl Default for GridFmtParams {
+    fn default() -> Self {
+        Self {
+            label: true,
+            depth: 0,
+            parent_rank: 0,
+            max_boxed_rank: 0,
+            max_boxed_len: 0,
+            soa_row: false,
+            multiline: false,
+        }
+    }
 }
 
 impl GridFmtParams {
@@ -76,9 +90,8 @@ pub trait GridFmt: Sized {
     const ALIGNMENT: ElemAlign = ElemAlign::Left;
 
     fn fmt_grid(&self, params: GridFmtParams) -> Grid;
-    fn grid_string(&self, label: bool) -> String {
-        self.fmt_grid(GridFmtParams::default().with_label(label))
-            .flatten_to_string()
+    fn grid_string(&self) -> String {
+        self.fmt_grid(GridFmtParams::default()).flatten_to_string()
     }
     /// Get SoA rows
     fn soa_rows(_arr: &Array<Self>) -> Option<Vec<(&EcoString, &Value)>> {
@@ -417,6 +430,11 @@ impl<T: ArrayValue> Array<T> {
     fn requires_summary(&self) -> bool {
         <T as Summarize>::requires_summary(self)
     }
+
+    pub(crate) fn grid_string(&self, label: bool) -> String {
+        self.fmt_grid(GridFmtParams::default().with_label(label))
+            .flatten_to_string()
+    }
 }
 
 impl Value {
@@ -436,6 +454,11 @@ impl Value {
 
     fn requires_summary(&self) -> bool {
         val_as_arr!(self, Array::requires_summary)
+    }
+
+    pub(crate) fn grid_string(&self, label: bool) -> String {
+        self.fmt_grid(GridFmtParams::default().with_label(label))
+            .flatten_to_string()
     }
 }
 
