@@ -247,6 +247,11 @@ impl GridFmt for Complex {
     fn fmt_grid(&self, _params: GridFmtParams) -> Grid {
         Grid::from_utf8(&self.grid_string())
     }
+
+    fn type_marker(grid: &Grid) -> Option<char> {
+        let necessary = !grid.cells().any(|&ch| "ℂi".contains(ch));
+        necessary.then_some('ℂ')
+    }
 }
 
 #[cfg(feature = "ga")]
@@ -296,6 +301,12 @@ impl GridFmt for crate::Multivector {
             s = vec!['0'];
         }
         Grid::from_utf32(s)
+    }
+
+    fn type_marker(grid: &Grid) -> Option<char> {
+        let f = |ch: &char| *ch == '𝕍' || crate::SUBSCRIPT_DIGITS.contains(&ch);
+        let necessary = !grid.cells().any(f);
+        necessary.then_some('𝕍')
     }
 }
 

@@ -1,11 +1,11 @@
 //! Pretty printing Uiua arrays
 
-use std::{any::TypeId, borrow::Cow, iter::repeat_n, mem::take};
+use std::{borrow::Cow, iter::repeat_n};
 
 use ecow::EcoString;
 
 use crate::{
-    ArrayMeta, Complex, Primitive,
+    Primitive,
     algorithm::map::MapKeys,
     array::{Array, ArrayValue},
     boxed::Boxed,
@@ -33,20 +33,22 @@ pub struct GridFmtParams {
     pub(crate) label: bool,
     pub(crate) depth: usize,
     pub(crate) parent_rank: usize,
-    /// The maximum rank among sibling boxes within the parent box array.
-    /// 0 if this array is not being formatted as a boxed child.
-    pub(crate) max_boxed_rank: usize,
-    /// The maximum length among sibling boxes within the parent box array.
-    /// 0 if this array is not being formatted as a boxed child.
-    pub(crate) max_boxed_len: usize,
-    /// Whether this array is being formatted as one "cell" of a "struct of arrays".
+    /// Whether this array is being formatted as one "column" of a "struct of arrays".
     /// This is the case if all sibling boxes have labels, matching lengths, and no map keys.
-    /// If so, the array being formatted is not actually the entire array, but one row of it.
-    pub(crate) soa_row: bool,
+    pub(crate) soa: bool,
     /// Whether multiline formatting should be used,
     /// even if this array can be formatted as one line.
     /// This is the case if any sibling boxes require multiline formatting.
+    /// Currently only used for the box dot, I think.
     pub(crate) multiline: bool,
+    /// Whether borders, i.e. []/{}/╯╭/┘┌, should be omitted,
+    /// even if the value would normally call for them.
+    /// This is set to true for the elements of a box array if both:
+    /// - The parent box array is rank 2 or higher
+    /// - All non-scalar sibling boxes contain arrays of equal rank
+    /// It is also set to true for the columns that make up an SoA format.
+    pub(crate) borderless_self: bool,
+    pub(crate) borderless_elems: bool,
 }
 
 impl Default for GridFmtParams {
@@ -55,10 +57,10 @@ impl Default for GridFmtParams {
             label: true,
             depth: 0,
             parent_rank: 0,
-            max_boxed_rank: 0,
-            max_boxed_len: 0,
-            soa_row: false,
+            soa: false,
             multiline: false,
+            borderless_self: false,
+            borderless_elems: false,
         }
     }
 }
@@ -66,6 +68,11 @@ impl Default for GridFmtParams {
 impl GridFmtParams {
     pub(crate) fn with_label(mut self, label: bool) -> Self {
         self.label = label;
+        self
+    }
+
+    pub(crate) fn with_soa(mut self, soa: bool) -> Self {
+        self.soa = soa;
         self
     }
 }
@@ -103,6 +110,23 @@ pub trait GridFmt: Sized {
     fn fmt_elems(elems: &[Self], _shape: &[usize], params: GridFmtParams) -> Vec<Grid> {
         elems.iter().map(|e| e.fmt_grid(params)).collect()
     }
+    fn type_marker(_grid: &Grid) -> Option<char> {
+        None
+    }
+}
+
+fn is_rank_homogenous(array: &Array<Boxed>) -> bool {
+    let mut the_rank = None;
+    for Boxed(elem) in array.elements() {
+        if elem.rank() == 0 {
+            continue;
+        }
+        if the_rank.is_some_and(|r| r != elem.rank()) {
+            return false;
+        }
+        the_rank = Some(elem.rank());
+    }
+    true
 }
 
 impl GridFmt for Value {
@@ -121,24 +145,31 @@ impl GridFmt for Value {
                 fn val_is_multiline(val: &Value) -> bool {
                     if val.rank() > 1 {
                         return true;
+                        // Hang on. Things that get a ¤ still may not result in multiline.
+                        // let mut dims = val.shape.iter();
+                        // match val {
+                        //     Value::Char(_) => _ = dims.next_back(),
+                        //     Value::Box(_) => return true,
+                        //     _ => {}
+                        // }
+                        // if dims.skip_while(|&&d| d == 1).count() > 1 {
+                        //     return true;
+                        // }
                     }
-                    match val {
-                        Value::Box(arr) => (arr.data.iter())
-                            .any(|Boxed(v)| v.meta.label.is_some() || val_is_multiline(v)),
-                        _ => false,
-                    }
+                    let Value::Box(arr) = val else { return false };
+                    arr.elements()
+                        .any(|v| v.0.meta.label.is_some() || val_is_multiline(&v.0))
                 }
-                let max_boxed_rank = arr.data.iter().map(|Boxed(v)| v.rank()).max().unwrap_or(0);
+                let multiline = params.multiline || val_is_multiline(self);
+                let borderless = multiline && is_rank_homogenous(arr);
                 arr.fmt_grid(GridFmtParams {
                     depth: params.depth + 1,
-                    max_boxed_rank,
-                    multiline: val_is_multiline(self),
-                    max_boxed_len: (arr.data.iter())
-                        .filter(|Boxed(v)| v.rank() == max_boxed_rank)
-                        .map(|Boxed(v)| v.row_count())
-                        .max()
-                        .unwrap_or(0),
-                    ..params
+                    soa: false,
+                    multiline,
+                    borderless_self: params.borderless_elems,
+                    borderless_elems: borderless,
+                    label: params.label,
+                    parent_rank: params.parent_rank,
                 })
             }
         }
@@ -159,11 +190,12 @@ impl GridFmt for Boxed {
         //     params.parent_rank,
         //     matches!(self.0, Value::Box(_))
         // );
-        if (params.soa_row || params.multiline || params.parent_rank == 0)
-            && (params.parent_rank == 0
+        if (params.soa || params.multiline || params.parent_rank == 0)
+            && (params.soa
+                || params.parent_rank == 0
                 || self.0.shape.is_empty() && !(matches!(self.0, Value::Box(_) | Value::Char(_))))
         {
-            let symbol = if params.parent_rank == 0 {
+            let symbol = if params.parent_rank == 0 || params.soa {
                 Primitive::Box.glyph().unwrap()
             } else {
                 '∙'
@@ -218,8 +250,23 @@ impl<T: GridFmt + ArrayValue> GridFmt for Array<T> {
         //     params.max_boxed_rank,
         //     params.max_boxed_len
         // );
-        let mut outlined = false;
-        let mut grid = if let Some(pointer) = self.meta.pointer.as_ref() {
+        let mut decor = DecorationParams {
+            border: false,
+            single_line: true,
+            rank: self.rank(),
+            boxes: T::BOX_LINES,
+            summary: false,
+            marker: None,
+            label: None,
+            handle_kind: None,
+            fix_amount: 0,
+        };
+        if params.label {
+            decor.label = self.meta.label.as_deref();
+            decor.handle_kind = self.meta.handle_kind.as_ref();
+        }
+
+        let grid = if let Some(pointer) = self.meta.pointer.as_ref() {
             fmt_ffi(pointer)
         } else if let Some(scalar) = self.as_scalar() {
             let params = GridFmtParams {
@@ -241,160 +288,147 @@ impl<T: GridFmt + ArrayValue> GridFmt for Array<T> {
             fmt_empty_list::<T>()
         } else {
             let is_summary = self.requires_summary();
+            decor.summary = is_summary;
 
+            decor.border = if params.borderless_self {
+                false
+            } else if T::COMPRESS_LIST_GRID {
+                self.rank() >= 2
+            } else {
+                self.rank() >= 1
+            };
+            decor.single_line &= T::LIST_SAME_LINE;
+            decor.single_line &= !params.multiline;
+            decor.single_line &= self.rank() == 1;
+
+            if params.borderless_self && !T::BOX_LINES && self.rank() > 1 {
+                let mut dims = self.shape.iter();
+                if T::COMPRESS_LIST_GRID {
+                    dims.next_back();
+                }
+                decor.fix_amount = dims.take_while(|d| **d == 1).count();
+            }
+
+            let elem_params = GridFmtParams {
+                borderless_self: params.borderless_elems,
+                borderless_elems: false,
+                ..params
+            };
             let metagrid = if let Some(keys) = &self.meta.map_keys {
-                fmt_map(self, keys, params)
+                fmt_map(self, keys, elem_params)
             } else if let Some(rows) = T::soa_rows(self) {
+                decor.single_line = true;
                 fmt_soa(&rows)
             } else {
-                fmt_array(self, params)
+                fmt_array(self, elem_params)
             };
 
-            let mut grid = metagrid.flatten();
-
-            if should_outline::<T>(&params, self.rank())
-                && !(params.label
-                    && self.meta.label.is_some()
-                    && self.rank() == 1
-                    && params.parent_rank == 0
-                    && params.max_boxed_rank > 0
-                    && !T::COMPRESS_LIST_GRID)
-            {
-                outlined = true;
-                let list_brackets = if is_summary || self.is_map() {
-                    ('[', ']')
-                } else {
-                    T::GRID_FMT_DELIMS
-                };
-                outline_grid(
-                    &mut grid,
-                    &self.shape,
-                    &params,
-                    is_summary,
-                    T::BOX_LINES,
-                    T::COMPRESS_LIST_GRID,
-                    list_brackets,
-                );
-            } else if !T::BOX_LINES && !is_summary {
-                disambiguate_fixed(&mut grid, &self.shape, &params, T::COMPRESS_LIST_GRID)
-            }
-            grid
+            metagrid.flatten()
         };
 
-        // Non-generic function to reduce size of monomophized function
-        fn extras(
-            grid: &mut Grid,
-            shape: &[usize],
-            meta: &ArrayMeta,
-            params: GridFmtParams,
-            outlined: bool,
-            typ: TypeId,
-        ) {
-            if let Some(kind) = &meta.handle_kind
-                && grid.len_0() == 1
-            {
-                let parts = [
-                    Grid::from_utf8(&kind.to_string()),
-                    Grid::from_scalar('('),
-                    take(grid),
-                    Grid::from_scalar(')'),
-                ];
-                *grid = parts.into_iter().reduce(Grid::join_1).unwrap();
-            }
-
-            let mut marker = None;
-            if typ == TypeId::of::<Complex>() && !grid.cells().any(|&c| c == 'ℂ' || c == 'i') {
-                marker = Some('ℂ');
-            }
-            #[cfg(feature = "ga")]
-            if typ == TypeId::of::<crate::Multivector>()
-                && !(grid.cells()).any(|c| *c == '𝕍' || crate::SUBSCRIPT_DIGITS.contains(c))
-            {
-                marker = Some('𝕍');
-            }
-
-            if let Some(marker) = marker {
-                add_type_marker(grid, shape, marker, outlined);
-            }
-            if let Some(label) = meta.label.as_ref().filter(|_| params.label) {
-                add_label(grid, params, label);
-            }
-        }
-        extras(
-            &mut grid,
-            &self.shape,
-            &self.meta,
-            params,
-            outlined,
-            TypeId::of::<T>(),
-        );
-
-        grid
+        decor.single_line &= grid.len_0() == 1;
+        decor.marker = T::type_marker(&grid);
+        decorate_grid(grid, &decor)
     }
 }
 
-fn add_type_marker(grid: &mut Grid, shape: &[usize], marker: char, outlined: bool) {
-    if shape.is_empty() {
-        // 0ℂ
-        grid.0[0].push(marker);
-    } else if let [row] = &mut grid.0[..] {
-        // if outlined:
-        // [ℂ 0]
-        // else:
-        // ┌─
-        // ╷ ℂ 0│
-        //   ───┘
-        //        ┘
-        let i = outlined as usize;
-        row.splice(i..i, [marker, ' ']);
-    } else if outlined {
-        // ╭─ℂ
-        // ╷ 0
-        //     ╯
-        grid.0[0][2] = marker;
-    } else {
-        // ┌─
-        //   ℂ 0 1│
-        //     2 3│
-        //          ┘
-        let mut space = Grid::from_scalar_shape(' ', (grid.len_0(), 2));
-        space.0[0][0] = marker;
-        *grid = Grid::join_1(space, take(grid));
-    }
+struct DecorationParams<'a> {
+    border: bool,
+    single_line: bool,
+    rank: usize,
+    boxes: bool,
+    summary: bool,
+    marker: Option<char>,
+    label: Option<&'a str>,
+    handle_kind: Option<&'a crate::HandleKind>,
+    fix_amount: usize,
 }
 
-fn add_label(grid: &mut Grid, params: GridFmtParams, label: &str) {
-    if let [row] = &mut grid.0[..]
-        && params.parent_rank == 0
-    {
-        // $foo: 0
-        // $bar: [0]
-        row.splice(0..0, label.chars().chain([':', ' ']));
-    } else {
-        let height = grid.len_0();
-        let mut top_row = &mut grid.0[0];
-        if height >= 2 && top_row.contains(&'┌') || top_row.contains(&'╭') {
-            // ╭─ foo
-            // ╷ 0
-            //     ╯
-            while top_row.ends_with(&[' ']) {
-                top_row.pop();
+fn decorate_grid(mut grid: Grid, p: &DecorationParams<'_>) -> Grid {
+    let brackets = match (p.single_line, p.boxes && !p.summary) {
+        (true, false) => ('[', ']'),
+        (true, true) => ('{', '}'),
+        (false, false) => ('╭', '╯'),
+        (false, true) => ('┌', '┘'),
+    };
+
+    if p.single_line {
+        assert_eq!(grid.len_0(), 1);
+        let row = &mut grid.0[0];
+
+        if let Some(marker) = p.marker {
+            if p.rank == 0 {
+                row.push(marker);
+            } else {
+                row.splice(..0, [marker, ' ']);
             }
-            top_row.push(' ');
-        } else {
-            // ┌─
-            // ╷ foobar│
-            //   0 1   │
-            //   2 3   │
-            //   ──────┘
-            //           ┘
-            grid.0.insert(0, vec![]);
-            top_row = &mut grid.0[0];
         }
-        top_row.extend(label.chars());
+        if p.border {
+            row.insert(0, brackets.0);
+            row.push(brackets.1);
+        }
+        if let Some(handle_kind) = p.handle_kind {
+            row.splice(..0, handle_kind.to_string().chars());
+            row.insert(0, '(');
+            row.push(')');
+        }
+        if let Some(label) = p.label {
+            row.splice(..0, [label, ": "].iter().flat_map(|s| s.chars()));
+        }
+    } else if p.border {
+        let n = p.rank.saturating_sub(1);
+        let mut height = grid.len_0();
+        if !p.summary {
+            height = height.max(n);
+            grid.ensure_height(height, true);
+        }
+        let mut side = Grid::from_scalar_shape(' ', (height, 2));
+        grid.append_1(side.clone());
+        if !p.summary {
+            for row in side.rows_mut().take(n) {
+                row[0] = '╷';
+            }
+        }
+        grid = side.join_1(grid);
+
+        let mut bottom_line = vec![' '; grid.len_1()];
+        *bottom_line.last_mut().unwrap() = brackets.1;
+        grid.push(bottom_line);
+
+        let mut top_line = vec![brackets.0, '─'];
+        if let Some(marker) = p.marker {
+            top_line.push(marker);
+        }
+        if let Some(label) = p.label {
+            top_line.push(' ');
+            top_line.extend(label.chars());
+        }
+        grid.0.insert(0, top_line);
+        grid.align_left(grid.len_1());
+    } else {
+        if let Some(marker) = p.marker {
+            let mut side = Grid::from_scalar_shape(' ', (grid.len_0(), 2));
+            side.0[0][0] = marker;
+            grid = side.join_1(grid);
+        }
+        if let Some(label) = p.label {
+            grid.0.insert(0, label.chars().collect());
+            grid.align_left(grid.len_1());
+        }
     }
 
-    grid.align_left(grid.len_1());
+    if p.fix_amount > 0 {
+        for row in grid.rows_mut() {
+            row.extend(repeat_n(' ', p.fix_amount));
+            row.rotate_right(p.fix_amount);
+        }
+        for i in 0..p.fix_amount {
+            grid.0[0][i] = Primitive::Fix.glyph().unwrap();
+        }
+    }
+
+    assert!(grid.is_rectangular());
+    grid
 }
 
 impl<T: ArrayValue> Array<T> {
@@ -667,31 +701,73 @@ fn fmt_empty_map<T: ArrayValue>(array: &Array<T>, keys: &MapKeys) -> Metagrid {
     Metagrid::from_scalar(Grid::from_utf32(row))
 }
 
-fn fmt_soa(rows: &[(&EcoString, &Value)]) -> Metagrid {
-    let mut metagrid = Metagrid::new();
-    let mut labels_row = Vec::with_capacity(rows.len());
-    for (label, _) in rows {
-        labels_row.push(Grid::from_utf8(label));
-    }
-    metagrid.push(labels_row);
-    let row_params = GridFmtParams {
-        label: true,
-        soa_row: true,
-        ..Default::default()
-    };
-    for i in 0..rows[0].1.row_count() {
-        let mut metarow = Vec::with_capacity(rows.len());
-        for (_, val) in rows {
-            metarow.push(val.row(i).fmt_grid(row_params));
-        }
-        metagrid.push(metarow);
-    }
+fn fmt_soa(arrays: &[(&EcoString, &Value)]) -> Metagrid {
+    let column_params = GridFmtParams::default().with_soa(true);
 
-    // TODO: Should the data be aligned before adding the label row,
-    // so that labels can be aligned separately in a second pass?
-    metagrid.align_cells(|x| rows[x].1.alignment());
+    let mut metagrid = arrays
+        .iter()
+        .map(|a| a.1)
+        .map(|a| val_as_arr!(a, |a| fmt_soa_column(a, column_params)))
+        .reduce(Metagrid::join_1)
+        .unwrap_or_default();
+
+    let labels_row = arrays
+        .iter()
+        .map(|a| Grid::from_utf8(&a.0))
+        .collect::<Vec<_>>();
+    metagrid.0.insert(0, labels_row);
+
+    metagrid.align_cells(|_| ElemAlign::Left);
+
     add_soa_dividers(&mut metagrid);
     metagrid
+}
+
+fn fmt_soa_column<T: ArrayValue>(array: &Array<T>, params: GridFmtParams) -> Metagrid {
+    // TODO: complex/multivector type markers
+    match array.rank() {
+        0 => return Metagrid::new(), // unreachable
+        1 => {
+            let rows = array.elements().map(|v| vec![v.fmt_grid(params)]).collect();
+            let mut metagrid = Grid(rows);
+            metagrid.align_cells(|_| T::ALIGNMENT);
+            metagrid
+        }
+        2 => {
+            // One grid per value
+            let mut initial_metagrid = Metagrid::new();
+            for val_row in array.row_slices() {
+                let meta_row = val_row.iter().map(|v| v.fmt_grid(params)).collect();
+                initial_metagrid.push(meta_row);
+            }
+            for row in initial_metagrid.rows_mut() {
+                if row.len() == 1 {
+                    row.insert(0, Grid::from_scalar(Primitive::Fix.glyph().unwrap()));
+                } else {
+                    for x in (1..row.len()).rev() {
+                        row.insert(x, Grid::from_scalar(' '));
+                    }
+                }
+            }
+            initial_metagrid.align_cells(|_| T::ALIGNMENT);
+            // One grid per row
+            let condensed_rows = initial_metagrid
+                .0
+                .into_iter()
+                .map(|row| row.into_iter().reduce(Grid::join_1).unwrap_or_default())
+                .map(|grid| vec![grid])
+                .collect();
+            Grid(condensed_rows)
+        }
+        3.. => {
+            let mut metagrid = Metagrid::new();
+            for sub_array in array.rows() {
+                metagrid.push(vec![sub_array.fmt_grid(params)]);
+            }
+            metagrid.align_cells(|_| ElemAlign::Left);
+            metagrid
+        }
+    }
 }
 
 fn add_grid_spacing(metagrid: &mut Metagrid, shape: &[usize], separation: usize) {
@@ -755,102 +831,6 @@ fn add_soa_dividers(metagrid: &mut Metagrid) {
     };
     let row_spacing = |y| if y == 1 { &[Line::Single] } else { &[][..] };
     metagrid.add_dividers(col_spacing, row_spacing);
-}
-
-fn should_outline<T: ArrayValue>(params: &GridFmtParams, rank: usize) -> bool {
-    if rank <= 1 && T::COMPRESS_LIST_GRID {
-        // This is a string (or something with similar semantics). Strings always get quotes.
-        true
-    } else if params.soa_row {
-        // If an SoA label row is to be printed, normal borders are not.
-        false
-    } else if params.parent_rank == 0 {
-        // This array is not a child of some parent box array. It's being formatted normally.
-        true
-    } else if rank <= 1 && params.parent_rank == 1 && !params.multiline {
-        // This is a scalar or list, and its parent is a list.
-        true
-    } else {
-        if T::BOX_LINES {
-            rank <= 1 && params.parent_rank <= 1
-        } else {
-            rank < params.max_boxed_rank
-        }
-    }
-}
-
-fn outline_grid(
-    grid: &mut Grid,
-    shape: &[usize],
-    params: &GridFmtParams,
-    is_summary: bool,
-    box_lines: bool,
-    compress_list_grid: bool,
-    list_brackets: (char, char),
-) {
-    let rank = shape.len();
-    let grid_row_count = grid.len_0();
-
-    let force_multiline = params.multiline && !compress_list_grid;
-
-    if grid_row_count == 1 && rank == 1 && !force_multiline {
-        let grid = &mut grid.0;
-        // TODO: this is a hack until responsibility for string quotes is properly figured out
-        if list_brackets != ('"', '"') {
-            grid[0].insert(0, list_brackets.0);
-            grid[0].push(list_brackets.1);
-        }
-        if box_lines && shape[0] == 0 && params.parent_rank == 0 {
-            grid[0].insert(1, Primitive::Box.glyph().unwrap());
-        }
-    } else {
-        let apparent_rank = if is_summary { 1 } else { rank };
-        // Add corners to non-vectors
-        grid.ensure_height((grid.len_0() + 2).max(apparent_rank + 1), true);
-        grid.ensure_width(grid.len_1() + 4, true);
-        let grid = &mut grid.0;
-        grid[0][0] = if box_lines { '┌' } else { '╭' };
-        grid[0][1] = '─';
-        for i in 0..apparent_rank.saturating_sub(1) {
-            grid[i + 1][0] = '╷';
-        }
-        *grid.last_mut().unwrap().last_mut().unwrap() = if box_lines { '┘' } else { '╯' };
-    }
-}
-
-fn disambiguate_fixed(
-    grid: &mut Grid,
-    shape: &[usize],
-    params: &GridFmtParams,
-    compress_list_grid: bool,
-) {
-    let mut fix_amount = shape.iter().take_while(|d| **d == 1).count();
-    if fix_amount == 0 {
-        return;
-    }
-
-    let rank = shape.len();
-
-    let should_disambiguate = params.soa_row
-        || (rank < params.max_boxed_rank || params.max_boxed_len == 1 || compress_list_grid)
-            && params.max_boxed_rank != 1;
-
-    if !should_disambiguate {
-        return;
-    }
-
-    if compress_list_grid && fix_amount == rank {
-        // Prefer e.g. "x" over ¤@x, ¤"x" over ¤¤@x, etc.
-        fix_amount = fix_amount.saturating_sub(1);
-    }
-
-    for row in grid.rows_mut() {
-        row.extend(repeat_n(' ', fix_amount));
-        row.rotate_right(fix_amount);
-    }
-    for i in 0..fix_amount {
-        grid.0[0][i] = Primitive::Fix.glyph().unwrap();
-    }
 }
 
 /// Count how many dimensions the current meta-row or meta-column needs a divider for.
