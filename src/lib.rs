@@ -197,6 +197,7 @@ pub use self::{
     error::*,
     ffi::*,
     function::*,
+    grid_fmt::Grid,
     impl_prim::*,
     lsp::{SpanKind, Spans},
     run::*,

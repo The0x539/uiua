@@ -17,7 +17,7 @@ mod metagrid;
 mod scalar;
 mod summary;
 
-pub(crate) use metagrid::Grid;
+pub use metagrid::Grid;
 use metagrid::{Line, Metagrid};
 pub use summary::Summarize;
 #[allow(
