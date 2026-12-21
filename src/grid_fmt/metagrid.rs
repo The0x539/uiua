@@ -3,66 +3,102 @@ use super::ElemAlign;
 // TODO: explore smallvecs here.
 // It is extremely common for the outer vec (of both grids and metagrids) to have length 1.
 // It is also very common for the innermost vec to be pretty short.
+
+/// A two-dimensional collection of values, usually either [char]s or nested `Grid<char>` values.
+///
+/// The rows may be jagged during construction or manipulation, but this is typically only an intermediate state:
+/// a `Grid` passed between loosely coupled code can usually be expected to be rectangular.
 #[repr(transparent)]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Grid<T = char>(pub Vec<Vec<T>>);
+
+/// A grid of grids.
+///
+/// When formatting an array, each element is formatted as an individual grid.
+/// As an intermediate state, these grids are arranged into a `Metagrid`,
+/// in order to take care of alignment and gaps/dividers.
 pub type Metagrid<T = char> = Grid<Grid<T>>;
 
 impl<T> Grid<T> {
+    /// `°△˙⊟0`
+    /// Constructs a new empty grid.
     pub fn new() -> Self {
         Self(vec![])
     }
+    /// `=₀⧻`
+    /// Returns `true` if the grid contains no rows.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-    /// ¤¤
+    /// `¤¤`
+    /// Constructs a 1x1 grid from one element.
     pub fn from_scalar(val: T) -> Self {
         Self(vec![vec![val]])
     }
-    /// ˜↯
+    /// `˜↯`
+    /// Constructs a `rows`x`cols` grid by cloning one element.
     pub fn from_scalar_shape(val: T, (rows, cols): (usize, usize)) -> Self
     where
         T: Clone,
     {
         Self(vec![vec![val; cols]; rows])
     }
-    /// ¤
+    /// `¤`
+    /// Constructs a grid from one row.
     pub fn from_row(row: Vec<T>) -> Self {
         Self(vec![row])
     }
+    /// `⧻`
+    /// Returns the number of rows in the grid.
     pub fn len_0(&self) -> usize {
         self.0.len()
     }
+    /// `⧻₁`
+    /// Returns the number of columns in the grid.
+    /// A grid with zero rows also has zero columns.
+    /// A grid with jagged rows is as wide as its widest row.
     pub fn len_1(&self) -> usize {
         self.0.iter().map(|row| row.len()).max().unwrap_or(0)
     }
+    /// Returns a reference to the element at a position, or `None` if out of bounds.
     pub fn cell(&self, i: (usize, usize)) -> Option<&T> {
         self.0.get(i.0)?.get(i.1)
     }
+    /// Returns a mutable reference to the element at a position, or `None` if out of bounds.
     pub fn cell_mut(&mut self, i: (usize, usize)) -> Option<&mut T> {
         self.0.get_mut(i.0)?.get_mut(i.1)
     }
+    /// Returns a reference to the row at a position, or `None` if out of bounds.
     pub fn row(&self, i0: usize) -> Option<&[T]> {
         self.0.get(i0).map(|r| &**r)
     }
+    /// Returns an iterator over the rows of the grid.
     pub fn rows(&self) -> impl Iterator<Item = &[T]> + Clone {
         self.0.iter().map(|r| &**r)
     }
+    /// Returns an iterator that allows modifying each row.
     pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut Vec<T>> {
         self.0.iter_mut()
     }
+    /// Returns a one-dimensional iterator over all the cells of the grid, in row-major order.
     pub fn cells(&self) -> impl Iterator<Item = &T> + Clone {
         self.0.iter().flatten()
     }
-    /// ▽≡◇⊃(>⊙⧻|⬚@.⊡)
+    /// `▽≡◇⊃(>⊙⧻|⬚@.⊡)`
+    /// Returns an iterator over the *cells* in one column of the grid.
+    /// If the rows are jagged, the iterator will skip rows that are too short to have a value for the column.
     pub fn column(&self, i1: usize) -> impl Iterator<Item = &T> + Clone {
         self.rows().filter_map(move |row| row.get(i1))
     }
-    /// ▽≡◇⊃(>⊙⧻|⬚@.⊡)
+    /// `▽≡◇⊃(>⊙⧻|⬚@.⊡)`
+    /// Returns an iterator that allows mutating each cell in one column of the grid.
+    /// As with [column], short jagged rows will be skipped.
     pub fn column_mut(&mut self, i1: usize) -> impl Iterator<Item = &mut T> {
         self.rows_mut().filter_map(move |row| row.get_mut(i1))
     }
-    /// ⧋°⊟ ⇡⊸△₂
+    /// `⟜⊡♭₂⇡⊸△₂`
+    /// Returns a 1-dimensional iterator over all the cells of the grid,
+    /// in row-major order, accompanied by each cell's two-dimensional index.
     pub fn enumerate_cells(&self) -> impl Iterator<Item = (usize, usize, &T)> + Clone {
         self.0
             .iter()
@@ -70,23 +106,35 @@ impl<T> Grid<T> {
             .flat_map(|(i0, r)| std::iter::repeat(i0).zip(r).enumerate())
             .map(|(i0, (i1, r))| (i0, i1, r))
     }
-    /// ⊂
+    /// `⊂`
+    /// Concatenates another grid with this one along the first axis,
+    /// *i.e.* by concatenating the two outer vectors.
     pub fn append_0(&mut self, rhs: Self) {
         self.0.extend(rhs.0);
     }
-    /// ⊂
+    /// `⊂`
+    /// Concatenates two grids along the first axis,
+    /// *i.e.* by concatenating the two outer vectors.
     pub fn join_0(mut self, rhs: Self) -> Self {
         self.0.extend(rhs.0);
         self
     }
-    /// ≡⊂
+    /// `≡⊂`
+    /// Concatenates another grid with this one along the second axis,
+    /// *i.e.* by concatenating each pair of inner vectors.
+    ///
+    /// Panics if the row counts do not match.
     pub fn append_1(&mut self, rhs: Self) {
         assert_eq!(self.0.len(), rhs.0.len());
         for (self_row, rhs_row) in self.0.iter_mut().zip(rhs.0) {
             self_row.extend(rhs_row);
         }
     }
-    /// ≡⊂
+    /// `≡⊂`
+    /// Concatenates two grids along the second axis,
+    /// *i.e.* by concatenating each pair of inner vectors.
+    ///
+    /// Panics if the row counts do not match.
     pub fn join_1(mut self, rhs: Self) -> Self {
         assert_eq!(self.0.len(), rhs.0.len());
         for (self_row, rhs_row) in self.0.iter_mut().zip(rhs.0) {
@@ -94,23 +142,31 @@ impl<T> Grid<T> {
         }
         self
     }
+    /// `⊂⌞`
+    /// Appends one row to the grid.
     pub fn push(&mut self, new_row: Vec<T>) {
         self.0.push(new_row);
     }
-    /// Check whether all rows have consistent width.
-    /// /×◫≍ ≡◇⧻
+    /// `/×◫≍ ≡◇⧻`
+    /// Checks whether all rows have consistent width.
     pub fn is_rectangular(&self) -> bool {
         all_same(self.rows().map(|row| row.len()))
     }
 }
 
 impl Grid<char> {
+    /// `¤¤`
+    /// Constructs a 1x1 grid from one character.
     pub fn from_utf32(row: Vec<char>) -> Self {
         Self::from_row(row)
     }
+    /// `¤°utf₈`
+    /// Constructs a single-row grid from the characters of a string.
     pub fn from_utf8(s: &str) -> Self {
         Self::from_utf32(s.chars().collect())
     }
+    /// `≡°utf₈`
+    /// Constructs a grid from a sequence of "row strings".
     pub fn from_utf8_rows(iter: impl IntoIterator<Item: AsRef<str>>) -> Self {
         Self(
             iter.into_iter()
@@ -118,6 +174,8 @@ impl Grid<char> {
                 .collect(),
         )
     }
+    /// `/◇$"_\n_" ⍚utf₈`
+    /// Constructs a newline-delimited [String] from the rows of this grid.
     pub fn flatten_to_string(&self) -> String {
         self.rows().fold(String::new(), |mut buf, row| {
             if !buf.is_empty() {
@@ -136,12 +194,15 @@ impl Grid<char> {
             row.rotate_right(rotation);
         }
     }
+    /// Makes the grid rectangular by adding space characters to the *end* of short rows.
     pub fn align_left(&mut self, width: usize) {
         self.align(width, |_| 0);
     }
+    /// Makes the grid rectangular by adding space characters to the *start* of short rows.
     pub fn align_right(&mut self, width: usize) {
         self.align(width, |row| width - row.len());
     }
+    /// Makes the grid rectangular by adding space characters on either side of short rows.
     pub fn align_center(&mut self, width: usize) {
         self.align(width, |row| (width - row.len()) / 2);
     }
@@ -172,7 +233,7 @@ impl Grid<char> {
             None => width_before - row.len(),
         });
     }
-    /// Align the grid such that instances of the delimiter line up.
+    /// Aligns the grid such that instances of the delimiter line up.
     /// If a row has no delimiter, then its text is LEFT-aligned on the POST-delimiter side.
     /// This is used for arrays of boxes, specifically when values have inline labels.
     /// For example: `⍉¤{□$ab 1 □$cdefg 2_3_4 5678}`:
@@ -198,6 +259,8 @@ impl Grid<char> {
         });
     }
 
+    /// Ensures the grid has at least the specified `height`.
+    /// If `center` is `true`, the original rows will be centered within the end result.
     pub fn ensure_height(&mut self, height: usize, center: bool) {
         assert!(height >= self.len_0());
         let diff = height - self.len_0();
@@ -207,6 +270,8 @@ impl Grid<char> {
         self.0.rotate_right(pre_pad);
     }
 
+    /// Ensures the grid has at least the specified `width`.
+    /// If `center` is `true`, the original columns will be centered within the end result.
     pub fn ensure_width(&mut self, width: usize, center: bool) {
         assert!(width >= self.len_1());
         let diff = width - self.len_1();
@@ -218,6 +283,10 @@ impl Grid<char> {
         }
     }
 
+    /// Attempts to ensure the grid's width does not exceed `max_width`,
+    /// by either truncating or wrapping its text depending on `array_shape`.
+    ///
+    /// A grid produced from formatting a rank-1 array will be wrapped using [wrap_as_tall_line].
     pub fn fit_to_terminal(&mut self, array_shape: &[usize], max_width: usize) {
         let desired_width = self.len_1();
         if desired_width <= max_width {
@@ -239,6 +308,13 @@ impl Grid<char> {
         }
     }
 
+    /// Attempts to ensure the grid's width does not exceed `max_width`
+    /// by wrapping its text until it's under the limit.
+    ///
+    /// The end result is intended to be similar to word wrap in a terminal or text editor,
+    /// except that the text is wrapped "together" instead of independently wrapping each line.
+    ///
+    /// Doing this prevents wide multi-line grids from becoming an unreadable disaster of box-drawing characters.
     pub fn wrap_as_tall_line(&mut self, max_width: usize) {
         let height = self.len_0();
         let mut lines = vec![std::mem::take(self)];
@@ -287,6 +363,7 @@ fn all_same<T: PartialEq>(mut iter: impl Iterator<Item = T>) -> bool {
 }
 
 impl Metagrid<char> {
+    /// Combines the sub-grids of this
     pub fn flatten(self) -> Grid<char> {
         assert!(self.is_meta_rectangular());
         self.0
@@ -325,6 +402,8 @@ impl Metagrid<char> {
         true
     }
 
+    /// Makes the grid meta-rectangular by first ensuring each meta-row has a consistent height,
+    /// then ensuring that each meta-column has a consistent width.
     pub fn align_cells(&mut self, column_alignment_fn: impl Fn(usize) -> ElemAlign) {
         assert!(self.is_rectangular());
         for y in 0..self.len_0() {
@@ -336,6 +415,7 @@ impl Metagrid<char> {
         assert!(self.is_meta_rectangular());
     }
 
+    /// Ensures that the specified meta-row has a consistent height.
     pub fn align_row(&mut self, i0: usize) {
         let meta_row = &mut self.0[i0];
         let height = meta_row.iter().map(Grid::len_0).max().unwrap_or(0);
@@ -345,6 +425,8 @@ impl Metagrid<char> {
         }
     }
 
+    /// Ensures that the specified meta-column has a consistent width,
+    /// with alignment behavior specified by `align`.
     pub fn align_column(&mut self, i1: usize, align: ElemAlign) {
         let rows = self.column(i1).flat_map(|grid| grid.rows());
         match align {
