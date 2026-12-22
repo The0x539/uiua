@@ -2182,11 +2182,12 @@ fn print_stack_trace(
     primitive: Primitive,
     subscript: Option<usize>,
 ) -> UiuaResult {
-    let header = format_trace_span(inverse, primitive, subscript, env.span());
-    env.rt.backend.print_str_trace(&format!("┌╴{header}\n"));
-    let params = GridFmtParams::default().with_label(true);
+    let trace = StackTrace::new(env, values, frames, inverse, primitive, subscript);
 
-    let mut max_line_len = header.chars().count() + 2;
+    let mut max_line_len = 2 + trace.header.chars().count();
+    env.rt
+        .backend
+        .print_str_trace(&format!("┌╴{}\n", &trace.header));
 
     let max_grid_width = env
         .backend()
@@ -2194,28 +2195,23 @@ fn print_stack_trace(
         .ok()
         .map(|(w, _)| w.saturating_sub(2).max(4));
 
-    for (i, item) in values.iter().enumerate() {
-        let mut boundary_label: Option<Option<&FunctionId>> = None;
-        for &(_, id) in frames.iter().filter(|&&(height, _)| height == i) {
-            boundary_label = Some(id);
-            // Prefer to display the first named call frame, if present
-            // Otherwise, we will display a divider with no name
-            if matches!(boundary_label, Some(Some(_))) {
-                break;
+    for (boundary, value) in trace.boundary_labels.iter().zip(trace.values) {
+        match boundary {
+            None => {}
+            Some(None) => {
+                env.rt.backend.print_str_trace("│╴╴╴╶╶╶\n");
+                max_line_len = max_line_len.max(7);
+            }
+            Some(Some(label)) => {
+                let line = format!("│╴╴╴{label}╶╶╶\n");
+                env.rt.backend.print_str_trace(&line);
+                max_line_len = max_line_len.max(line.trim().chars().count());
             }
         }
-        if let Some(label) = boundary_label {
-            let line = match label {
-                Some(id) => format!("│╴╴╴{id}╶╶╶\n"),
-                None => "│╴╴╴╶╶╶\n".into(),
-            };
-            max_line_len = max_line_len.max(line.trim().chars().count());
-            env.rt.backend.print_str_trace(&line);
-        }
 
-        let mut grid = item.fmt_grid(params);
+        let mut grid = value.fmt_grid(GridFmtParams::default().with_label(true));
         if let Some(w) = max_grid_width {
-            grid.fit_to_terminal(&item.shape, w);
+            grid.fit_to_terminal(&value.shape, w);
         }
 
         let mut stick = Grid(vec![vec!['│', ' ']; grid.len_0()]);
@@ -2227,12 +2223,67 @@ fn print_stack_trace(
         let s = grid.flatten_to_string() + "\n";
         env.rt.backend.print_str_trace(&s);
     }
+
     env.rt.backend.print_str_trace("└");
     for _ in 1..max_line_len {
         env.rt.backend.print_str_trace("╴");
     }
+    env.rt.backend.print_str_trace("\n");
 
     Ok(())
+}
+
+/// Debug information collected by the args/dump function, to be emitted as debug output.
+pub struct StackTrace {
+    /// Information to be shown at the start of the report.
+    pub header: String,
+    /// Boundaries between function calls, to be shown before each associated value.
+    /// - `None` means there is nothing to show.
+    /// - `Some(None)` means a boundary should be shown, but there is no named function for the frame.
+    /// - `Some(Some(id))` gives a function to be associated with the call stack boundary.
+    pub boundary_labels: Vec<Option<Option<FunctionId>>>,
+    /// Values to be shown.
+    pub values: Vec<Value>,
+}
+
+impl StackTrace {
+    fn new(
+        env: &Uiua,
+        values: &[Value],
+        frames: Vec<(usize, Option<&FunctionId>)>,
+        inverse: bool,
+        primitive: Primitive,
+        subscript: Option<usize>,
+    ) -> StackTrace {
+        let header = format_trace_span(inverse, primitive, subscript, env.span());
+        Self::new_with_header(header, values, frames)
+    }
+
+    fn new_with_header(
+        header: String,
+        values: &[Value],
+        frames: Vec<(usize, Option<&FunctionId>)>,
+    ) -> Self {
+        let mut boundary_labels = vec![];
+        for (i, _item) in values.iter().enumerate() {
+            let mut boundary_label: Option<Option<FunctionId>> = None;
+            for &(_, id) in frames.iter().filter(|&&(height, _)| height == i) {
+                boundary_label = Some(id.cloned());
+                // Prefer to display the first named call frame, if present
+                // Otherwise, we will display a divider with no name
+                if matches!(boundary_label, Some(Some(_))) {
+                    break;
+                }
+            }
+            boundary_labels.push(boundary_label);
+        }
+
+        Self {
+            header,
+            boundary_labels,
+            values: values.to_vec(),
+        }
+    }
 }
 
 fn stack_boundaries(env: &Uiua) -> Vec<(usize, Option<&FunctionId>)> {
